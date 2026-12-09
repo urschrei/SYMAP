@@ -1109,10 +1109,36 @@ fn zone_positions(frame: &Frame, z: &crate::deck::Conformoline, fill: &[Fill]) -
     }
 }
 
+/// A closed ring of source-map points as a polygon (x across, y down).
+fn polygon(vertices: &[Point]) -> geo::Polygon {
+    geo::Polygon::new(
+        vertices
+            .iter()
+            .map(|p| geo::coord! { x: p.across, y: p.down })
+            .collect(),
+        vec![],
+    )
+}
+
+/// The area of `zone` with each part weighted by the last ancillary
+/// polygon that covers it (1 where none does), in square source units.
+fn weighted_area(zone: &geo::MultiPolygon, ancillary: &[(geo::MultiPolygon, f64)]) -> f64 {
+    use geo::{Area, BooleanOps};
+    let mut rest = zone.clone();
+    let mut total = 0.0;
+    for (poly, w) in ancillary.iter().rev() {
+        total += w * rest.intersection(poly).unsigned_area();
+        rest = rest.difference(poly);
+    }
+    total + rest.unsigned_area()
+}
+
 /// X-DASYMETRIC: the weight of every print position (1 outside the
 /// ancillary polygons; a later polygon overrides an earlier one), and each
-/// zone's count turned into its density per square source unit on
-/// weight-1 positions: count / (sum of the zone's weights x position area).
+/// zone's count turned into its density on weight-1 land: count over the
+/// zone's weighted area, in square source units. Areas come from the
+/// outlines themselves, so zones the frame cuts or leaves out keep their
+/// true density; line and point zones count their traced positions.
 fn dasymetric(
     pk: &Packages,
     frame: &Frame,
@@ -1131,39 +1157,51 @@ fn dasymetric(
             }
         }
     }
-    // Rasterise the zones as the map will fill them, summing weights.
+    let ancillary: Vec<(geo::MultiPolygon, f64)> = pk
+        .dasymetric
+        .iter()
+        .map(|a| (geo::MultiPolygon::new(vec![polygon(&a.vertices)]), a.weight))
+        .collect();
+    let position = 1.0 / (frame.scale * frame.scale * frame.cols_per_inch * frame.lines_per_inch);
+    let mut areas: std::collections::BTreeMap<usize, f64> = Default::default();
     let mut fill = vec![Fill::Background; n];
-    let mut sums: std::collections::BTreeMap<usize, f64> = Default::default();
-    for (z, v) in pk.conformolines.iter().zip(item_values) {
-        if v.is_none() {
-            continue;
-        }
-        let sum = sums.entry(z.reference).or_default();
-        for i in zone_positions(frame, z, &fill) {
-            fill[i] = Fill::NoData;
-            *sum += w[i];
-        }
+    for z in &pk.conformolines {
+        let area = match z.shape {
+            ZoneShape::Area => weighted_area(
+                &geo::MultiPolygon::new(vec![polygon(&z.vertices)]),
+                &ancillary,
+            ),
+            ZoneShape::Line | ZoneShape::Point => {
+                let traced = zone_positions(frame, z, &fill);
+                traced.iter().for_each(|&i| fill[i] = Fill::NoData);
+                traced.iter().map(|&i| w[i]).sum::<f64>() * position
+            }
+        };
+        *areas.entry(z.reference).or_default() += area;
     }
-    let area = 1.0 / (frame.scale * frame.scale * frame.cols_per_inch * frame.lines_per_inch);
-    let mut notes = Vec::new();
     let values = pk
         .conformolines
         .iter()
         .zip(item_values)
         .map(|(z, v)| {
-            let sum = sums.get(&z.reference).copied().unwrap_or(0.0);
-            v.and_then(|v| (sum > 0.0).then(|| v / (sum * area)))
+            let area = areas.get(&z.reference).copied().unwrap_or(0.0);
+            v.and_then(|v| (area > 0.0).then(|| v / area))
         })
         .collect();
-    let empty: Vec<String> = sums
+    let empty: Vec<String> = pk
+        .conformolines
         .iter()
-        .filter(|(_, s)| **s <= 0.0)
-        .map(|(r, _)| r.to_string())
+        .zip(item_values)
+        .filter(|(z, v)| v.is_some() && areas.get(&z.reference).is_none_or(|a| *a <= 0.0))
+        .map(|(z, _)| z.reference)
+        .collect::<std::collections::BTreeSet<usize>>()
+        .into_iter()
+        .map(|r| r.to_string())
         .collect();
+    let mut notes = Vec::new();
     if !empty.is_empty() {
         notes.push(format!(
-            "X-DASYMETRIC leaves no weighted print position in zone(s) {}; their counts are \
-             not mapped",
+            "X-DASYMETRIC leaves no inhabited land in zone(s) {}; their counts are not mapped",
             empty.join(", ")
         ));
     }
