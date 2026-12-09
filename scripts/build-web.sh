@@ -15,6 +15,8 @@ cp web/fonts/* "$out/fonts/"
 # The user guides, rendered from docs/ (needs pandoc).
 mkdir -p "$out/docs"
 cp web/docs/docs.css "$out/docs/"
+mkdir -p "$out/docs/img"
+cp docs/img/dasymetric-dublin.png "$out/docs/img/"
 for doc in importing your-own-data; do
   pandoc "docs/$doc.md" --from gfm --to html5 --standalone --no-highlight \
     --template web/docs/template.html --lua-filter web/docs/links.lua \

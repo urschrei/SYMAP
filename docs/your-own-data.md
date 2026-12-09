@@ -281,6 +281,8 @@ the levels read as people per square unit of inhabited land.
 parks, water, industry, rail and port from OpenStreetMap; compare it with
 `dublin-density.sym`, where Phoenix Park and the port are filled in.
 
+![Central Dublin, Census 2022: on the left each division is filled evenly, so Phoenix Park and the port are shaded; on the right the same counts are placed on inhabited land only, the parks, port and rail lands print blank, and the built-up areas beside them print darker](img/dasymetric-dublin.png)
+
 ### Nearest point
 
 ```bash
