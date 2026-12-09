@@ -37,6 +37,14 @@ CENSUS = ROOT / "temp/dublin-housing/CensusHub2022_T1_2_ED_dublin_city.geojson"
 OSM = ROOT / "temp/dublin-dasymetric/osm.json"
 DENSITY = ROOT / "examples/decks/dublin-density.sym"
 OUT = ROOT / "examples/decks/dublin-dasymetric.sym"
+# Legends laid out for the central window (from dublin-housing.sym).
+LEGENDS = ROOT / "examples/data/dublin-central-legends.txt"
+# Central Dublin at 1.2 inch per km, twice dublin-density.sym, so that small
+# EDs keep enough print positions: size, then the window (down, across).
+WINDOW = [
+    "    1           8.40     12.96",
+    "    2           3.50      3.00     10.50     13.80",
+]
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 BBOX = "53.29,-6.39,53.42,-6.11"
@@ -231,11 +239,13 @@ HEADER = """\
 # removed, and the result is simplified to {tol:g} m (topology kept). Each
 # part is a weight-0 polygon; each hole is a weight-1 polygon after it.
 # Coordinates are Irish Transverse Mercator kilometres: down from
-# northing 742 km, across from easting 706.9 km; 0.6 inch per km.
+# northing 742 km, across from easting 706.9 km. The map shows central
+# Dublin (3.5-10.5 km down, 3.0-13.8 km across) at 1.2 inch per km, with
+# the legends of dublin-housing.sym; all 162 zones stay in the deck.
 # Zones are in ED_ID_STR order; values follow the zone references."""
 
 TITLES = [
-    "DUBLIN CITY - POPULATION DENSITY, CENSUS 2022",
+    "CENTRAL DUBLIN - POPULATION DENSITY, CENSUS 2022",
     "RESIDENTS PER SQ KM OF INHABITED LAND (DASYMETRIC)",
     "PARKS, WATER, INDUSTRY, RAIL AND PORT EXCLUDED (OPENSTREETMAP)",
 ]
@@ -276,11 +286,14 @@ def main():
     fmap = section(lines, "F-MAP")
     # Electives follow the three title cards and end with elective 10.
     last = next(i for i, c in enumerate(fmap) if c.split()[:1] == ["10"])
-    electives = fmap[4 : last + 1]
+    electives = [
+        c for c in fmap[4 : last + 1] if c.split()[:1] not in (["1"], ["2"])
+    ]
+    electives = [*WINDOW, *electives[:-1], "   25", electives[-1]]
     out = [
         HEADER.format(fetched=fetched, min_ha=MIN_AREA / 1e4, tol=SIMPLIFY),
         *section(lines, "A-CONFORMOLINES"),
-        *section(lines, "C-OTOLEGENDS"),
+        *LEGENDS.read_text().rstrip("\n").split("\n"),
         "X-DASYMETRIC",
         *dcards,
         "99999",
