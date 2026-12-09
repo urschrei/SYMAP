@@ -244,6 +244,43 @@ outside any holes) as a data point, and the zones become the outline, so the
 surface stops at the edge of the data. This suits values that vary smoothly
 across zone boundaries more than values that belong to the zones.
 
+### Where people actually live (dasymetric maps)
+
+A conformant map spreads each zone's value evenly over the whole zone. For
+population that is rarely true: an electoral division with 5,000 residents
+in 1 km² prints as 5,000 per km², even if 0.4 km² of it is a park where
+nobody lives. A *dasymetric* map (from the Greek for "measuring density")
+uses a second layer, such as land use, to put the people only where they
+can be. The same division then prints 5,000 / 0.6 = 8,333 per km² on its
+houses, and its park prints blank. The total is unchanged: every resident
+is still counted once, just in a more likely place. The idea is old
+(Wright 1936 drew Cape Cod's population this way) and is now a standard way
+to refine census maps (Eicher and Brewer 2001,
+doi:10.1559/152304001782173727; Mennis 2003,
+doi:10.1111/0033-0124.10042).
+
+This is an extension: SYMAP did not have it. Add an `X-DASYMETRIC` package
+of land-use polygons with weights, and give the zones **counts**, not
+densities:
+
+```
+X-DASYMETRIC
+        0A      2.00      3.00
+                2.00      4.50
+                3.20      4.50
+                3.20      3.00
+                2.00      3.00
+99999
+```
+
+Weight 0 means nobody lives there; anything outside the polygons weighs 1,
+and a weight of 0.5 would take half as many people per km² as ordinary
+land. Each zone's value becomes its count divided by its weighted area, so
+the levels read as people per square unit of inhabited land.
+`examples/decks/dublin-dasymetric.sym` does this for central Dublin, with
+parks, water, industry, rail and port from OpenStreetMap; compare it with
+`dublin-density.sym`, where Phoenix Park and the port are filled in.
+
 ### Nearest point
 
 ```bash
