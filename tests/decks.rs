@@ -414,3 +414,47 @@ fn tutorial_river_as_a_barrier() {
     let m = &run(&imp.deck).unwrap().maps[0];
     assert!(m.to_text().contains('~'));
 }
+
+/// Two 10 x 10 zones side by side with 100 and 100 people; `mask` adds an
+/// X-DASYMETRIC package before the map.
+fn two_zones(mask: &str) -> String {
+    format!(
+        "A-CONFORMOLINES\n    1    A         0         0\n                  0        10\n                 10        10\n                 10         0\n                  0         0\n    2    A         0        10\n                  0        20\n                 10        20\n                 10        10\n                  0        10\n99999\nE-VALUES\n100\n100\n99999\n{mask}F-MAP\nT1\nT2\nT3\n    3         2\n99999\n999999\n"
+    )
+}
+
+#[test]
+fn dasymetric_spreads_counts_over_weighted_positions() {
+    let plain = &run(&two_zones("")).unwrap().maps[0];
+    // Without the package the zones are equal, so share one level.
+    let lv = |m: &symap::PrintedMap, z: usize| {
+        m.table.iter().find(|t| t.number == z).and_then(|t| t.level)
+    };
+    assert_eq!(lv(plain, 1), lv(plain, 2));
+    // Nobody lives in the left half of zone 1: its people crowd into the
+    // right half, doubling its density, and the left half prints blank.
+    let mask = "X-DASYMETRIC\n        0A         0         0\n                  0         5\n                 10         5\n                 10         0\n                  0         0\n99999\n";
+    let r = run(&two_zones(mask)).unwrap();
+    assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+    let m = &r.maps[0];
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let v = |z: usize| {
+        m.table
+            .iter()
+            .find(|t| t.number == z)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    let ratio = v(1) / v(2);
+    assert!((1.8..2.2).contains(&ratio), "density ratio {ratio}");
+    let (rows, cols) = (m.frame.rows, m.frame.cols);
+    let left = (1..rows).filter(|&r| m.level(r, 2).is_some()).count();
+    let right = (1..rows)
+        .filter(|&r| m.level(r, cols - 2).is_some())
+        .count();
+    assert_eq!(left, 0);
+    assert!(right > 0);
+    // Zone 2's density is its count over its area, in people per square unit.
+    assert!((v(2) - 1.0).abs() < 0.15, "zone 2 density {}", v(2));
+}
