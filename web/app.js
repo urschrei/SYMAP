@@ -24,7 +24,7 @@ const deck = $('deck');
 const sheets = $('sheets');
 const messages = $('messages');
 
-const state = { symap: null, result: null, overprint: true, zoom: 'fit', paper: 'white', turn: 0 };
+const state = { symap: null, result: null, overprint: true, zoom: 'fit', paper: 'white', turn: 0, ink: 'black', symbols: 'type' };
 
 // ---------------------------------------------------------------- storage
 
@@ -167,6 +167,61 @@ const SPREAD_PER_STRIKE = 1.0;
 // than '+'.
 const NARROW = { '=': 0.75 };
 
+// Extensions beyond the line printer (off by default): ink each level in its
+// own colour, and print levels as graduated discs in the manner of
+// Passonneau and Wurman's Urban Atlas (1966), whose two inks were blue and
+// crimson. The ramp runs from blue (lowest level) through violet to crimson
+// (highest).
+const RAMP = ['#2166ac', '#4a5fb0', '#7b4fa6', '#b03a7a', '#c0182f'];
+const DISC_INK = INK;
+
+function hexRgb(h) {
+  return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+
+// Colour for level `t` from 0 (lowest) to 1 (highest) along the ramp.
+function rampColour(t, alpha) {
+  const x = Math.min(Math.max(t, 0), 1) * (RAMP.length - 1);
+  const i = Math.min(Math.floor(x), RAMP.length - 2);
+  const a = hexRgb(RAMP[i]), b = hexRgb(RAMP[i + 1]);
+  const f = x - i;
+  const [r, g, bl] = a.map((v, k) => Math.round(v + (b[k] - v) * f));
+  return `rgba(${r}, ${g}, ${bl}, ${alpha})`;
+}
+
+// Position of a level code ('L', '0'-'9', 'H') between 0 and 1, or null.
+function levelT(code, n) {
+  if (!code || code === ' ') return null;
+  if (code === 'L') return 0;
+  if (code === 'H') return 1;
+  return n > 1 ? Number(code) / (n - 1) : 1;
+}
+
+function levelInk(code, n) {
+  if (state.ink !== 'colour') return INK;
+  const t = levelT(code, n);
+  return t === null ? INK : rampColour(t, 0.9);
+}
+
+// An Urban Atlas disc: area grows with the level; the lowest level is an
+// open ring, and values below the range (L) print nothing.
+function drawDisc(ctx, code, n, x, y) {
+  if (code === 'L') return;
+  const k = code === 'H' ? n : Number(code) + 1;
+  const rMax = 0.46 * Math.min(CELL_W, CELL_H);
+  const r = rMax * Math.sqrt(Math.min(k, n) / n);
+  ctx.fillStyle = ctx.strokeStyle = state.ink === 'colour' ? rampColour(levelT(code, n), 0.95) : DISC_INK;
+  ctx.beginPath();
+  if (k <= 1 && n > 1) {
+    ctx.lineWidth = 0.9;
+    ctx.arc(x, y, Math.max(r, rMax * 0.55), 0, Math.PI * 2);
+    ctx.stroke();
+  } else {
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function hash(a, b, c) {
   let h = (a * 73856093) ^ (b * 19349663) ^ (c * 83492791);
   h = (h ^ (h >>> 13)) * 1274126177;
@@ -282,16 +337,41 @@ function drawSheet(map, lines, density, clip) {
   ctx.strokeStyle = INK;
   ctx.lineWidth = SPREAD;
   ctx.lineJoin = 'round';
+  const n = map.levelCount || 1;
+  if (state.symbols === 'discs') {
+    lines.forEach((line, i) => {
+      const lv = line.levels;
+      if (!lv) return;
+      const y = (i + TOP_LINES + 0.5) * CELL_H;
+      if (clip && ((y + CELL_H) * px < clip.y || (y - CELL_H) * px > clip.y + clip.h)) return;
+      for (let c = 0; c < lv.length; c++) {
+        if (lv[c] !== ' ') drawDisc(ctx, lv[c], n, (MARGIN_COLS + c + 0.5) * CELL_W, y);
+      }
+    });
+    ctx.fillStyle = ctx.strokeStyle = INK;
+  }
   ctx.scale(type.widen, 1);
+  const inks = new Map();
+  const inkFor = (code) => {
+    if (!code || code === ' ' || state.ink !== 'colour') return INK;
+    if (!inks.has(code)) inks.set(code, levelInk(code, n));
+    return inks.get(code);
+  };
+  let current = INK;
   lines.forEach((line, i) => {
     const y = (i + TOP_LINES + 0.55) * CELL_H;
     if (clip && ((y + CELL_H) * px < clip.y || (y - CELL_H) * px > clip.y + clip.h)) return;
+    const lv = line.levels || '';
     const layers = state.overprint ? line.strikes : [line.plain];
     const struck = new Uint8Array(Math.max(...layers.map((s) => s.length), 0));
     layers.forEach((s, k) => {
       for (let c = 0; c < s.length; c++) {
         const ch = s[c];
         if (ch === ' ') continue;
+        const code = lv[c];
+        if (state.symbols === 'discs' && code && code !== ' ') continue;
+        const ink = inkFor(code);
+        if (ink !== current) { ctx.fillStyle = ctx.strokeStyle = current = ink; }
         ctx.lineWidth = SPREAD + SPREAD_PER_STRIKE * struck[c]++;
         // A little ribbon wobble between strikes.
         const dx = state.overprint ? (hash(i, c, k) - 0.5) * 0.6 : 0;
@@ -886,6 +966,8 @@ async function init() {
   $('mode-plain').addEventListener('click', () => setMode(false));
   $('zoom').addEventListener('change', (e) => { state.zoom = e.target.value; render(); });
   $('paper').addEventListener('change', (e) => { state.paper = e.target.value; render(); });
+  $('ink').addEventListener('change', (e) => { state.ink = e.target.value; render(); });
+  $('symbols').addEventListener('change', (e) => { state.symbols = e.target.value; render(); });
   $('turn').addEventListener('change', (e) => { state.turn = Number(e.target.value); render(); });
   $('download-asa').addEventListener('click', () => { const t = outputs('asa'); if (t) download('symap-asa.txt', t); });
   $('download-text').addEventListener('click', () => { const t = outputs('text'); if (t) download('symap.txt', t); });

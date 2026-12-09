@@ -14,6 +14,21 @@ pub struct Line {
     pub strikes: Vec<String>,
     /// Starts a new page (carriage control `1`).
     pub eject: bool,
+    /// The level under each position, as [`level_code`] gives it (trailing
+    /// blanks trimmed): what a coloured or symbol rendering keys on. Empty
+    /// for lines with no levels.
+    pub levels: String,
+}
+
+/// One character for a position's level: `L`, `0` to `9` for levels 1 to
+/// 10, `H`, or a blank where there is none.
+pub fn level_code(level: Option<Level>) -> char {
+    match level {
+        None => ' ',
+        Some(Level::Low) => 'L',
+        Some(Level::In(k)) => char::from_digit(u32::from(k.min(9)), 10).unwrap(),
+        Some(Level::High) => 'H',
+    }
 }
 
 impl Line {
@@ -24,6 +39,7 @@ impl Line {
             plain: s.clone(),
             strikes: vec![s],
             eject: false,
+            levels: String::new(),
         }
     }
 
@@ -50,7 +66,20 @@ impl Line {
             plain: plain.trim_end().to_string(),
             strikes,
             eject: false,
+            levels: String::new(),
         }
+    }
+
+    /// A line of strike stacks with the level under each position.
+    pub fn with_levels(cells: &[Strikes], levels: &[Option<Level>]) -> Self {
+        let mut line = Line::from_strikes(cells);
+        line.levels = levels
+            .iter()
+            .map(|&l| level_code(l))
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        line
     }
 }
 
@@ -218,6 +247,7 @@ impl PrintedMap {
             .chars()
             .map(Strikes::single)
             .collect();
+            let mut levels = vec![None; cells.len()];
             for &l in &cols {
                 let (general, point) = (s.fill(l), s.point_symbol(l));
                 for j in 0..BLOCK {
@@ -226,10 +256,12 @@ impl PrintedMap {
                     } else {
                         general
                     });
+                    levels.push(Some(l));
                 }
                 cells.push(Strikes::BLANK);
+                levels.push(None);
             }
-            out.push(Line::from_strikes(&cells));
+            out.push(Line::with_levels(&cells, &levels));
         }
         out.push(rule);
         let f = &self.frequency;
@@ -248,11 +280,14 @@ impl PrintedMap {
                     .chars()
                     .map(Strikes::single)
                     .collect();
+                let mut levels = vec![None; cells.len()];
                 for &l in &cols {
                     let (general, point) = (s.fill(l), s.point_symbol(l));
                     for j in 0..COL {
                         let box_cell =
                             (BLOCK / 2 - 3..=BLOCK / 2 + 3).contains(&j) && count(l) >= k;
+                        let inside = box_cell && j != BLOCK / 2 - 3 && j != BLOCK / 2 + 3;
+                        levels.push(inside.then_some(l));
                         cells.push(if !box_cell {
                             Strikes::BLANK
                         } else if j == BLOCK / 2 - 3 || j == BLOCK / 2 + 3 {
@@ -264,7 +299,7 @@ impl PrintedMap {
                         });
                     }
                 }
-                out.push(Line::from_strikes(&cells));
+                out.push(Line::with_levels(&cells, &levels));
             }
         }
         out
@@ -341,7 +376,18 @@ impl PrintedMap {
             if i > 0 {
                 out.push(Line::blank());
             }
-            out.extend(rows.iter().map(|r| Line::from_strikes(&r[cols.clone()])));
+            out.extend(rows.iter().enumerate().map(|(r, row)| {
+                // Only positions still printing their level's fill: lines,
+                // points and legends printed over the map keep plain ink.
+                let levels: Vec<Option<Level>> = cols
+                    .clone()
+                    .map(|c| {
+                        self.level(r, c)
+                            .filter(|&l| row[c] == self.symbolism.fill(l))
+                    })
+                    .collect();
+                Line::with_levels(&row[cols.clone()], &levels)
+            }));
         }
         if first > 0 && first < out.len() {
             out[first].eject = true;

@@ -53,6 +53,12 @@ as a 300 dpi PNG that prints at the original size. The PNG contains the deck
 that made it as an iTXt chunk (this can be turned off), and dropping it on the editor
 restores the deck.
 
+Two display options go beyond what a line printer could do, and are off by
+default: *Colour by level* inks each level in its own colour, on a ramp from
+blue to crimson, and *Discs* prints each level as a graduated disc (an open
+ring for the lowest), after Passonneau and Wurman's *Urban Atlas* (1966).
+Lines, legends and labels keep their black type.
+
 ## What it covers
 
 - Contour, proximal and conformant maps, with every package in the 1971

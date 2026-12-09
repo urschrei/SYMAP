@@ -85,6 +85,10 @@ pub struct LineReply {
     pub strikes: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub eject: bool,
+    /// The level under each position (`L`, `0`-`9`, `H` or blank); absent
+    /// on lines with none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub levels: String,
 }
 
 #[derive(Serialize)]
@@ -96,6 +100,8 @@ pub struct MapReply {
     pub lines_per_inch: f64,
     pub cols_per_inch: f64,
     pub titles: [String; 3],
+    /// The number of levels between L and H.
+    pub level_count: usize,
     pub warnings: Vec<String>,
     pub lines: Vec<LineReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,6 +120,7 @@ impl From<&PrintedMap> for MapReply {
             lines_per_inch: m.frame.lines_per_inch,
             cols_per_inch: m.frame.cols_per_inch,
             titles: m.titles.clone(),
+            level_count: m.classes.levels(),
             warnings: m.warnings.clone(),
             lines: page
                 .into_iter()
@@ -121,6 +128,7 @@ impl From<&PrintedMap> for MapReply {
                     plain: l.plain,
                     strikes: l.strikes,
                     eject: l.eject,
+                    levels: l.levels,
                 })
                 .collect(),
             values_csv: m.values_csv(),
