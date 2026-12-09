@@ -436,11 +436,47 @@ pub fn draw(spec: &MapSpec) -> Result<PrintedMap, Error> {
             (v.clone(), v)
         }
     };
+    // Frame.
+    let extent = match o.extremes {
+        Some((min, max)) => Extent { min, max },
+        None => {
+            let extent = if kind == MapKind::Conformant {
+                Extent::of(pk.conformolines.iter().flat_map(|z| &z.vertices))
+            } else if !pk.outlines.is_empty() {
+                Extent::of(pk.outlines.iter().flatten())
+            } else {
+                Extent::of(&pk.points)
+            };
+            extent.ok_or_else(|| at("nothing to map".into()))?
+        }
+    };
+    let (frame, w) = Frame::fit(extent, &o.layout).map_err(|e| at(e.message))?;
+    warnings.extend(w);
+
+    // X-DASYMETRIC (an extension): zone values are counts, spread over each
+    // zone's print positions in proportion to their ancillary weights.
+    let (item_values, weights) = if pk.dasymetric.is_empty() {
+        (item_values, None)
+    } else if kind != MapKind::Conformant {
+        warnings.push("X-DASYMETRIC applies to conformant maps; ignored on this map".into());
+        (item_values, None)
+    } else {
+        let (v, w, notes) = dasymetric(pk, &frame, &item_values);
+        warnings.extend(notes);
+        (v, Some(w))
+    };
     let valid: Vec<f64> = item_values.iter().flatten().copied().collect();
     if valid.is_empty() {
         return Err(at("there are no valid data values to map".into()));
     }
+    // A weighted position prints its zone's density times its weight.
+    let top = weights
+        .as_ref()
+        .map_or(1.0, |w| w.iter().copied().fold(1.0, f64::max));
     let data_range = valid
+        .iter()
+        .flat_map(|&v| [v, v * top])
+        .collect::<Vec<f64>>()
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &v| {
             (l.min(v), h.max(v))
@@ -473,23 +509,6 @@ pub fn draw(spec: &MapSpec) -> Result<PrintedMap, Error> {
         .take()
         .unwrap_or_else(|| Symbolism::standard(classes.levels()));
 
-    // Frame.
-    let extent = match o.extremes {
-        Some((min, max)) => Extent { min, max },
-        None => {
-            let extent = if kind == MapKind::Conformant {
-                Extent::of(pk.conformolines.iter().flat_map(|z| &z.vertices))
-            } else if !pk.outlines.is_empty() {
-                Extent::of(pk.outlines.iter().flatten())
-            } else {
-                Extent::of(&pk.points)
-            };
-            extent.ok_or_else(|| at("nothing to map".into()))?
-        }
-    };
-    let (frame, w) = Frame::fit(extent, &o.layout).map_err(|e| at(e.message))?;
-    warnings.extend(w);
-
     let d = Drawing {
         pk,
         o: &o,
@@ -499,6 +518,7 @@ pub fn draw(spec: &MapSpec) -> Result<PrintedMap, Error> {
         symbolism: &symbolism,
         item_values: &item_values,
         point_values: &point_values,
+        weights: weights.as_deref(),
     };
     let (surface, search_radius) = d.fill(data_range);
     let levels: Vec<Option<Level>> = surface
@@ -588,6 +608,8 @@ struct Drawing<'a> {
     item_values: &'a [Option<f64>],
     /// Values per data point; empty for a conformant map.
     point_values: &'a [Option<f64>],
+    /// X-DASYMETRIC weight of each position, when the package is in effect.
+    weights: Option<&'a [f64]>,
 }
 
 impl Drawing<'_> {
@@ -757,29 +779,17 @@ impl Drawing<'_> {
     /// first; lines and points are drawn over what is there.
     fn fill_conformant(&self, s: &mut Surface) {
         let frame = &self.frame;
+        let weights = self.weights;
+        let set = |s: &mut Surface, i: usize, reference: usize, v: f64| {
+            let w = weights.map_or(1.0, |w| w[i]);
+            if w > 0.0 {
+                s.set_zone(i, reference, v * w, self.classes.level(v * w));
+            }
+        };
         for (z, v) in self.pk.conformolines.iter().zip(self.item_values) {
             let Some(v) = v else { continue };
-            let level = self.classes.level(*v);
-            match z.shape {
-                ZoneShape::Area => {
-                    let (rows, cols) = span_around(frame, &z.vertices);
-                    for r in rows {
-                        let row = Row::new(&z.vertices, frame.centre(r, 0).down);
-                        for c in cols.clone() {
-                            let i = frame.index(r, c);
-                            if s.fill[i] == Fill::Background
-                                && row.contains(frame.centre(r, c).across)
-                            {
-                                s.set_zone(i, z.reference, *v, level);
-                            }
-                        }
-                    }
-                }
-                ZoneShape::Line | ZoneShape::Point => {
-                    for (r, c) in trace(frame, &z.vertices) {
-                        s.set_zone(frame.index(r, c), z.reference, *v, level);
-                    }
-                }
+            for i in zone_positions(frame, z, &s.fill) {
+                set(s, i, z.reference, *v);
             }
         }
     }
@@ -1072,6 +1082,92 @@ fn frequency(classes: &Classes, values: &[f64]) -> Frequency {
         }
     }
     frequency
+}
+
+/// The print positions conformoline `z` fills, given what is filled already
+/// (an area zone never takes a position an earlier zone filled).
+fn zone_positions(frame: &Frame, z: &crate::deck::Conformoline, fill: &[Fill]) -> Vec<usize> {
+    match z.shape {
+        ZoneShape::Area => {
+            let mut out = Vec::new();
+            let (rows, cols) = span_around(frame, &z.vertices);
+            for r in rows {
+                let row = Row::new(&z.vertices, frame.centre(r, 0).down);
+                for c in cols.clone() {
+                    let i = frame.index(r, c);
+                    if fill[i] == Fill::Background && row.contains(frame.centre(r, c).across) {
+                        out.push(i);
+                    }
+                }
+            }
+            out
+        }
+        ZoneShape::Line | ZoneShape::Point => trace(frame, &z.vertices)
+            .into_iter()
+            .map(|(r, c)| frame.index(r, c))
+            .collect(),
+    }
+}
+
+/// X-DASYMETRIC: the weight of every print position (1 outside the
+/// ancillary polygons; a later polygon overrides an earlier one), and each
+/// zone's count turned into its density per square source unit on
+/// weight-1 positions: count / (sum of the zone's weights x position area).
+fn dasymetric(
+    pk: &Packages,
+    frame: &Frame,
+    item_values: &[Option<f64>],
+) -> (Vec<Option<f64>>, Vec<f64>, Vec<String>) {
+    let n = frame.positions();
+    let mut w = vec![1.0; n];
+    for a in &pk.dasymetric {
+        let (rows, cols) = span_around(frame, &a.vertices);
+        for r in rows {
+            let row = Row::new(&a.vertices, frame.centre(r, 0).down);
+            for c in cols.clone() {
+                if row.contains(frame.centre(r, c).across) {
+                    w[frame.index(r, c)] = a.weight;
+                }
+            }
+        }
+    }
+    // Rasterise the zones as the map will fill them, summing weights.
+    let mut fill = vec![Fill::Background; n];
+    let mut sums: std::collections::BTreeMap<usize, f64> = Default::default();
+    for (z, v) in pk.conformolines.iter().zip(item_values) {
+        if v.is_none() {
+            continue;
+        }
+        let sum = sums.entry(z.reference).or_default();
+        for i in zone_positions(frame, z, &fill) {
+            fill[i] = Fill::NoData;
+            *sum += w[i];
+        }
+    }
+    let area = 1.0 / (frame.scale * frame.scale * frame.cols_per_inch * frame.lines_per_inch);
+    let mut notes = Vec::new();
+    let values = pk
+        .conformolines
+        .iter()
+        .zip(item_values)
+        .map(|(z, v)| {
+            let sum = sums.get(&z.reference).copied().unwrap_or(0.0);
+            v.and_then(|v| (sum > 0.0).then(|| v / (sum * area)))
+        })
+        .collect();
+    let empty: Vec<String> = sums
+        .iter()
+        .filter(|(_, s)| **s <= 0.0)
+        .map(|(r, _)| r.to_string())
+        .collect();
+    if !empty.is_empty() {
+        notes.push(format!(
+            "X-DASYMETRIC leaves no weighted print position in zone(s) {}; their counts are \
+             not mapped",
+            empty.join(", ")
+        ));
+    }
+    (values, w, notes)
 }
 
 #[cfg(test)]

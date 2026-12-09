@@ -29,6 +29,21 @@ Two extensions make decks easier to type. Lines starting with `#` between
 packages are comments, and numbers separated by blanks are accepted on data
 cards when the fields are not aligned.
 
+### Extension: dasymetric conformant maps
+
+`X-DASYMETRIC` is not part of the 1971 program. It holds polygons of
+ancillary land use, each starting on a card with a weight in columns 1-9
+(optionally `A` in column 10) and its vertices in columns 11-30, closed by
+repeating the first vertex; continuation cards leave columns 1-10 blank.
+Print positions outside every polygon weigh 1, and a later polygon overrides
+an earlier one. While the package is in effect, a conformant map reads its
+zone values as counts and spreads each count over the zone's print positions
+in proportion to their weights (Wright 1936; Eicher and Brewer 2001,
+doi:10.1559/152304001782173727). A zone's value becomes its count per square
+source unit on weight-1 land, and each position prints that density times
+its weight, so weight 0 (parks, water, industry) prints blank. An empty
+`X-DASYMETRIC` package turns it off for later maps.
+
 ## Electives
 
 | Electives | Effect | Support |
