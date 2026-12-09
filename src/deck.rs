@@ -127,6 +127,15 @@ pub enum Strength {
     Permeable(f64),
 }
 
+/// One X-DASYMETRIC polygon: an extension beyond the 1971 manual. Print
+/// positions inside it take its weight when a conformant map spreads each
+/// zone's count over the zone (0 for land where nobody lives).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ancillary {
+    pub weight: f64,
+    pub vertices: Vec<Point>,
+}
+
 /// The packages in effect when a map is drawn.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Packages {
@@ -139,6 +148,8 @@ pub struct Packages {
     pub values: Vec<Option<f64>>,
     /// E1-VALUES INDEX: reference number -> replacement (`None` = missing).
     pub index: Vec<(usize, Option<usize>)>,
+    /// X-DASYMETRIC (extension): ancillary polygons and their weights.
+    pub dasymetric: Vec<Ancillary>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +177,7 @@ enum Kind {
     Values,
     Index,
     Map,
+    Dasymetric,
 }
 
 /// What a card outside a package is.
@@ -191,6 +203,7 @@ fn header(card: &str) -> Header {
         "E-VALUES" => Kind::Values,
         "E1-VALUESINDEX" => Kind::Index,
         "F-MAP" => Kind::Map,
+        "X-DASYMETRIC" => Kind::Dasymetric,
         _ => {
             let b = name.as_bytes();
             let shaped = b.iter().position(|&c| c == b'-').is_some_and(|dash| {
@@ -387,6 +400,54 @@ fn read_conformolines(p: &Package) -> Result<Vec<Conformoline>, Error> {
         }
     }
     Ok(out)
+}
+
+/// X-DASYMETRIC: each polygon starts on a card with its weight in columns
+/// 1-9 (and optionally `A` in column 10); continuation cards leave columns
+/// 1-10 blank. A polygon closes by repeating its first vertex.
+fn read_dasymetric(p: &Package) -> Result<Vec<Ancillary>, Error> {
+    let mut out: Vec<(usize, Ancillary)> = Vec::new();
+    for (l, c) in p.data_cards() {
+        let v = p.pair(l, c)?;
+        if card::is_blank(card::cols(c, 1, 10)) {
+            match out.last_mut() {
+                Some((_, a)) => a.vertices.push(v),
+                None => {
+                    return Err(Error::at(
+                        l,
+                        "first X-DASYMETRIC card needs a weight in columns 1-9",
+                    ));
+                }
+            }
+            continue;
+        }
+        let weight = card::cols(c, 1, 9)
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .ok_or_else(|| Error::at(l, "weight in columns 1-9 must be a number, 0 or more"))?;
+        out.push((
+            l,
+            Ancillary {
+                weight,
+                vertices: vec![v],
+            },
+        ));
+    }
+    out.into_iter()
+        .map(|(l, a)| {
+            Ok(Ancillary {
+                weight: a.weight,
+                vertices: closed(a.vertices).ok_or_else(|| {
+                    Error::at(
+                        l,
+                        "dasymetric polygon must repeat its first vertex to close",
+                    )
+                })?,
+            })
+        })
+        .collect()
 }
 
 /// Continuation cards (columns 1-10 blank) after a line or area legend's first card.
@@ -640,6 +701,7 @@ impl Deck {
                         Kind::Barriers => state.barriers = read_barriers(&p)?,
                         Kind::Values => state.values = read_values(&p)?,
                         Kind::Index => state.index = read_index(&p)?,
+                        Kind::Dasymetric => state.dasymetric = read_dasymetric(&p)?,
                         Kind::Map => {
                             if p.cards.len() < 3 {
                                 return Err(Error::at(p.line, "F-MAP needs three title cards"));
